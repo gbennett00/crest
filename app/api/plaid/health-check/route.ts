@@ -28,13 +28,18 @@ export async function GET(request: NextRequest) {
   }
 
   const supabase = createServiceClient();
+  // Revoked Items are checked too: access can be restored at the bank without
+  // a webhook, and a successful /item/get then clears the revoked state.
   const { data, error } = await supabase
     .from("plaid_items")
-    .select("plaid_item_id, access_token")
-    .neq("status", "revoked");
+    .select("plaid_item_id, access_token, consent_expiration_time");
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-  const items = (data ?? []) as { plaid_item_id: string; access_token: string }[];
+  const items = (data ?? []) as {
+    plaid_item_id: string;
+    access_token: string;
+    consent_expiration_time: string | null;
+  }[];
   let checked = 0;
   let failed = 0;
 

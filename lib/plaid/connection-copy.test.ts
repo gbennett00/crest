@@ -37,6 +37,11 @@ describe("connectionCopy", () => {
     }
   });
 
+  it("doesn't offer reconnect for a bank Plaid no longer supports", () => {
+    const copy = connectionCopy(conn({ state: "needs_repair", reason: "unsupported" }), NOW);
+    expect(copy?.canReconnect).toBe(false);
+  });
+
   it("tells the user a delay needs no action, with the last update time", () => {
     const copy = connectionCopy(
       conn({ state: "delayed", reason: "stale", lastSuccessfulUpdate: "2026-11-12T12:00:00Z" }),

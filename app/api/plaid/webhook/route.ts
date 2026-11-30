@@ -4,9 +4,8 @@ import * as jose from "jose";
 import { createPlaidClient } from "@/lib/plaid/client";
 import {
   applyItemPatch,
-  statusPatchFromError,
+  patchForItemWebhook,
   syncItemAndRefreshStatus,
-  type ItemStatusPatch,
 } from "@/lib/plaid/item-status";
 import { createServiceClient } from "@/lib/supabase/service";
 import { sendPushToPlan } from "@/lib/push";
@@ -126,32 +125,7 @@ async function handleItemWebhook(
     error?: { error_code: string; error_message: string } | null;
   },
 ) {
-  let patch: ItemStatusPatch;
-
-  switch (body.webhook_code) {
-    case "ERROR": {
-      const code = body.error?.error_code ?? null;
-      patch = code ? statusPatchFromError(code) : { status: "error" };
-      break;
-    }
-    // Access ends in ~7 days (PENDING_DISCONNECT for US/CA, PENDING_EXPIRATION
-    // for UK/EU). Plaid sends this once, so it is recorded on its own column
-    // whatever state the Item is in; status and error_code are left alone.
-    case "PENDING_DISCONNECT":
-    case "PENDING_EXPIRATION":
-      patch = { disconnect_warned_at: new Date().toISOString() };
-      break;
-    case "USER_PERMISSION_REVOKED":
-      patch = { status: "revoked" };
-      break;
-    // A login error was fixed from another app sharing the same bank login.
-    // That doesn't renew consent, so any expiry warning stays.
-    case "LOGIN_REPAIRED":
-      patch = { status: "good", error_code: null };
-      break;
-    default:
-      return;
-  }
-
+  const patch = patchForItemWebhook(body.webhook_code, body.error);
+  if (!patch) return;
   await applyItemPatch(supabase, body.item_id, patch, { notify: true });
 }

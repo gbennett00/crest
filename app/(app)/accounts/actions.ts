@@ -17,6 +17,7 @@ import {
   attachExistingAccountToPlaid,
   getPlaidAccountsForItem,
   getUnlinkedAccounts,
+  retirePlaidImportedIds,
 } from "@/lib/plaid/sync";
 import { isRevokedErrorCode } from "@/lib/plaid/connection-health";
 import {
@@ -360,6 +361,11 @@ export async function unlinkItem(plaidItemId: string) {
       const code = plaidErrorCode(e);
       if (!code || !isRevokedErrorCode(code)) throw e;
     }
+
+    // Prefix this connection's transaction IDs so that, if the bank is linked
+    // again, the new connection's history is matched onto these rows instead of
+    // duplicating them (Plaid issues new IDs per connection).
+    await retirePlaidImportedIds(supabase, plaidItemId);
 
     await supabase
       .from("accounts")

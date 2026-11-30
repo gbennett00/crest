@@ -34,6 +34,9 @@ export type ConnectionHealthReason =
   | "bank_action_required"
   // needs_repair: Plaid lost access; update mode may work, otherwise relink
   | "revoked"
+  // needs_repair: Plaid can't connect to this bank or account at all any more;
+  // reconnecting can't help, only disconnecting
+  | "unsupported"
   // delayed: Plaid reports the institution itself is having trouble
   | "institution_issue"
   // delayed: no successful check for a while, no error to explain it
@@ -105,6 +108,9 @@ const BANK_ACTION_ERROR_CODES = new Set([
   "USER_SETUP_REQUIRED",
 ]);
 
+/** Plaid can no longer connect to this institution or account, permanently. */
+const UNSUPPORTED_ERROR_CODES = new Set(["INSTITUTION_NO_LONGER_SUPPORTED", "ITEM_NOT_SUPPORTED"]);
+
 /** The access token no longer refers to a usable Item. */
 const REVOKED_ERROR_CODES = new Set(["ITEM_NOT_FOUND", "INVALID_ACCESS_TOKEN"]);
 
@@ -156,6 +162,7 @@ export function deriveConnectionHealth(
   const transient = code !== null && TRANSIENT_ERROR_CODES.has(code);
   if (code && !transient) {
     if (REVOKED_ERROR_CODES.has(code)) return { state: "needs_repair", reason: "revoked" };
+    if (UNSUPPORTED_ERROR_CODES.has(code)) return { state: "needs_repair", reason: "unsupported" };
     if (BANK_ACTION_ERROR_CODES.has(code)) {
       return { state: "needs_repair", reason: "bank_action_required" };
     }

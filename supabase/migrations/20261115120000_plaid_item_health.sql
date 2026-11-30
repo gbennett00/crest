@@ -40,3 +40,40 @@ UPDATE plaid_items SET status = 'error' WHERE status NOT IN ('good', 'error', 'r
 ALTER TABLE plaid_items
   ADD CONSTRAINT plaid_items_status_check
   CHECK (status IN ('good', 'error', 'revoked'));
+
+-- ---------------------------------------------------------------------------
+-- Retiring a connection's transaction IDs on disconnect
+-- ---------------------------------------------------------------------------
+-- Plaid gives every new Item fresh transaction_ids, even for the same bank
+-- account. When a bank is disconnected and linked again, the new connection's
+-- history (up to days_requested) would otherwise duplicate every row the old
+-- connection imported, since sync dedupes on (account_id, imported_id).
+--
+-- On disconnect, the old connection's rows get their imported_id prefixed with
+-- 'plaid-prev:'. Sync treats those rows as adoptable by amount and date (like
+-- manual entries and YNAB imports), and adopting one replaces its imported_id
+-- with the new connection's ID, which also takes it out of the pool. The
+-- prefix keeps (account_id, imported_id) unique.
+--
+-- SECURITY INVOKER (the default): RLS limits it to the caller's own plans.
+CREATE FUNCTION plaid_retire_imported_ids(p_plaid_item_id text)
+RETURNS integer
+LANGUAGE sql
+SET search_path = public
+AS $$
+  WITH retired AS (
+    UPDATE transactions t
+    SET imported_id = 'plaid-prev:' || t.imported_id
+    FROM accounts a
+    WHERE a.id = t.account_id
+      AND a.plaid_item_id = p_plaid_item_id
+      AND t.imported_id IS NOT NULL
+      AND t.imported_id NOT LIKE 'csv:%'
+      AND t.imported_id NOT LIKE 'crest:%'
+      AND t.imported_id NOT LIKE 'plaid-prev:%'
+    RETURNING 1
+  )
+  SELECT count(*)::integer FROM retired;
+$$;
+
+GRANT EXECUTE ON FUNCTION plaid_retire_imported_ids(text) TO authenticated, service_role;

@@ -42,6 +42,13 @@ export function connectionCopy(
           body: `${bank} is blocking access until you sign in on its website (for example to unlock your account or reset your password). Do that first, then reconnect.`,
           canReconnect: true,
         };
+      case "unsupported":
+        return {
+          label: "Needs repair",
+          title: "Bank no longer supported",
+          body: `Plaid can no longer connect to ${bank}, so reconnecting won't help. Disconnect it; your accounts and transactions stay in Crest.`,
+          canReconnect: false,
+        };
       case "revoked":
         return {
           label: "Needs repair",

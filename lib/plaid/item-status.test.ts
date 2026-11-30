@@ -7,6 +7,7 @@ vi.mock("@/lib/push", () => ({ sendPushToPlan: vi.fn() }));
 import {
   itemConnectionFromRow,
   itemErrorCode,
+  patchForItemWebhook,
   plaidErrorCode,
   shouldNotifyNeedsRepair,
   statusPatchFromError,
@@ -116,15 +117,38 @@ describe("statusPatchFromItemGet", () => {
     }
   });
 
-  it("clears a disconnect warning once consent runs well past the window", () => {
-    const renewed = statusPatchFromItemGet(itemGet({ consentExpires: "2027-11-15T00:00:00Z" }), NOW);
+  it("clears a disconnect warning once consent is renewed past the window", () => {
+    const renewed = statusPatchFromItemGet(
+      itemGet({ consentExpires: "2027-11-15T00:00:00Z" }),
+      NOW,
+      "2026-11-20T00:00:00Z",
+    );
     expect(renewed.disconnect_warned_at).toBeNull();
   });
 
-  it("leaves the warning alone when consent is still close or unknown", () => {
-    const soon = statusPatchFromItemGet(itemGet({ consentExpires: "2026-11-20T00:00:00Z" }), NOW);
+  it("keeps the warning when a far-off consent date hasn't moved", () => {
+    // PENDING_DISCONNECT for an institution migration: consent was always far out.
+    const same = statusPatchFromItemGet(
+      itemGet({ consentExpires: "2027-10-01T00:00:00Z" }),
+      NOW,
+      "2027-10-01T00:00:00Z",
+    );
+    expect(same).not.toHaveProperty("disconnect_warned_at");
+    const unknownBefore = statusPatchFromItemGet(
+      itemGet({ consentExpires: "2027-10-01T00:00:00Z" }),
+      NOW,
+      null,
+    );
+    expect(unknownBefore).not.toHaveProperty("disconnect_warned_at");
+  });
+
+  it("keeps the warning when renewed consent is still close", () => {
+    const soon = statusPatchFromItemGet(
+      itemGet({ consentExpires: "2026-11-20T00:00:00Z" }),
+      NOW,
+      "2026-11-18T00:00:00Z",
+    );
     expect(soon).not.toHaveProperty("disconnect_warned_at");
-    expect(statusPatchFromItemGet(itemGet({}), NOW)).not.toHaveProperty("disconnect_warned_at");
   });
 });
 
@@ -202,5 +226,40 @@ describe("itemConnectionFromRow", () => {
       institutionName: "Chase",
       lastSuccessfulUpdate: "2026-11-12T00:00:00Z",
     });
+  });
+});
+
+describe("patchForItemWebhook", () => {
+  it("ERROR records the Item error, or a bare error status without a code", () => {
+    expect(patchForItemWebhook("ERROR", { error_code: "ITEM_LOGIN_REQUIRED" }, NOW)).toEqual({
+      status: "error",
+      error_code: "ITEM_LOGIN_REQUIRED",
+    });
+    expect(patchForItemWebhook("ERROR", null, NOW)).toEqual({ status: "error" });
+  });
+
+  it("PENDING_DISCONNECT and PENDING_EXPIRATION only set the warning", () => {
+    for (const code of ["PENDING_DISCONNECT", "PENDING_EXPIRATION"]) {
+      expect(patchForItemWebhook(code, null, NOW)).toEqual({
+        disconnect_warned_at: NOW.toISOString(),
+      });
+    }
+  });
+
+  it("USER_PERMISSION_REVOKED marks the Item revoked", () => {
+    expect(patchForItemWebhook("USER_PERMISSION_REVOKED", null, NOW)).toEqual({
+      status: "revoked",
+    });
+  });
+
+  it("LOGIN_REPAIRED clears the error but leaves an expiry warning", () => {
+    const patch = patchForItemWebhook("LOGIN_REPAIRED", null, NOW);
+    expect(patch).toEqual({ status: "good", error_code: null });
+    expect(patch).not.toHaveProperty("disconnect_warned_at");
+  });
+
+  it("ignores codes that don't affect health", () => {
+    expect(patchForItemWebhook("NEW_ACCOUNTS_AVAILABLE", null, NOW)).toBeNull();
+    expect(patchForItemWebhook("WEBHOOK_UPDATE_ACKNOWLEDGED", null, NOW)).toBeNull();
   });
 });

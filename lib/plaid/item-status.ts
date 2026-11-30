@@ -65,10 +65,14 @@ export function itemErrorCode(err: unknown): string | null {
   return isRevokedErrorCode(code) ? code : null;
 }
 
-/** Patch for a successful /item/get. */
+/**
+ * Patch for a successful /item/get. `storedConsentExpiration` is the
+ * consent_expiration_time already on the row, used to spot a renewal.
+ */
 export function statusPatchFromItemGet(
   response: Pick<ItemGetResponse, "item" | "status">,
   now: Date = new Date(),
+  storedConsentExpiration: string | null = null,
 ): ItemStatusPatch {
   const errorCode = response.item.error?.error_code ?? null;
   const tx = response.status?.transactions;
@@ -93,10 +97,19 @@ export function statusPatchFromItemGet(
     patch.last_failed_update = tx.last_failed_update;
   }
 
-  // Consent now runs well past the warning window: it was renewed (possibly in
-  // another app), so a PENDING_DISCONNECT warning no longer applies.
+  // Consent moved later and now runs past the warning window: it was renewed
+  // (possibly in another app), so a PENDING_DISCONNECT warning no longer
+  // applies. A far-off date alone proves nothing: PENDING_DISCONNECT also fires
+  // for reasons unrelated to consent (e.g. an institution migration), and the
+  // warning's 14-day lifetime covers those.
   const consentMs = consent ? Date.parse(consent) : NaN;
-  if (!Number.isNaN(consentMs) && consentMs - now.getTime() > EXPIRING_WITHIN_MS) {
+  const storedMs = storedConsentExpiration ? Date.parse(storedConsentExpiration) : NaN;
+  if (
+    !Number.isNaN(consentMs) &&
+    !Number.isNaN(storedMs) &&
+    consentMs > storedMs &&
+    consentMs - now.getTime() > EXPIRING_WITHIN_MS
+  ) {
     patch.disconnect_warned_at = null;
   }
 
@@ -109,6 +122,37 @@ export function statusPatchFromError(errorCode: string): ItemStatusPatch {
     status: isRevokedErrorCode(errorCode) ? "revoked" : "error",
     error_code: errorCode,
   };
+}
+
+/**
+ * The patch an ITEM webhook writes, or null for codes that don't affect
+ * connection health.
+ */
+export function patchForItemWebhook(
+  webhookCode: string,
+  error: { error_code?: string | null } | null | undefined,
+  now: Date = new Date(),
+): ItemStatusPatch | null {
+  switch (webhookCode) {
+    case "ERROR": {
+      const code = error?.error_code ?? null;
+      return code ? statusPatchFromError(code) : { status: "error" };
+    }
+    // Access ends in ~7 days (PENDING_DISCONNECT for US/CA, PENDING_EXPIRATION
+    // for UK/EU). Plaid sends this once, so it is recorded on its own column
+    // whatever state the Item is in; status and error_code are left alone.
+    case "PENDING_DISCONNECT":
+    case "PENDING_EXPIRATION":
+      return { disconnect_warned_at: now.toISOString() };
+    case "USER_PERMISSION_REVOKED":
+      return { status: "revoked" };
+    // A login error was fixed from another app sharing the same bank login.
+    // That doesn't renew consent, so any expiry warning stays.
+    case "LOGIN_REPAIRED":
+      return { status: "good", error_code: null };
+    default:
+      return null;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -190,7 +234,11 @@ export async function applyItemPatch(
   return true;
 }
 
-type ItemRef = { plaid_item_id: string; access_token: string };
+type ItemRef = {
+  plaid_item_id: string;
+  access_token: string;
+  consent_expiration_time?: string | null;
+};
 
 /**
  * Calls /item/get and records the Item's error, update timestamps and consent
@@ -206,7 +254,7 @@ export async function refreshItemStatus(
   let patch: ItemStatusPatch;
   try {
     const res = await plaid.itemGet({ access_token: item.access_token });
-    patch = statusPatchFromItemGet(res.data);
+    patch = statusPatchFromItemGet(res.data, new Date(), item.consent_expiration_time ?? null);
   } catch (e) {
     const code = itemErrorCode(e);
     if (!code) throw e;
@@ -248,7 +296,7 @@ export async function markItemRepaired(
  */
 export async function syncItemAndRefreshStatus(
   client: SupabaseClient,
-  itemRow: Parameters<typeof syncItem>[1],
+  itemRow: Parameters<typeof syncItem>[1] & { consent_expiration_time?: string | null },
   options: WriteOptions = {},
 ): Promise<Awaited<ReturnType<typeof syncItem>>> {
   let result: Awaited<ReturnType<typeof syncItem>>;

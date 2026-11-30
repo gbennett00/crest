@@ -30,7 +30,9 @@ export function ConnectionStatusBanner({ connection }: { connection: ItemConnect
   const queryClient = useQueryClient();
   const [linkToken, setLinkToken] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [needsRelink, setNeedsRelink] = useState(connection.reason === "revoked");
+  const [needsRelink, setNeedsRelink] = useState(
+    connection.reason === "revoked" || connection.reason === "unsupported",
+  );
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [isPending, startTransition] = useTransition();
 
@@ -95,22 +97,22 @@ export function ConnectionStatusBanner({ connection }: { connection: ItemConnect
     <div
       role={repair ? "alert" : "status"}
       className={cn(
-        "mx-4 mt-3 rounded-ds-md p-3 space-y-2",
+        "mx-4 mt-3 rounded-ds-lg p-3 space-y-2",
         repair ? "bg-neg-bg text-neg-ink" : "bg-warn-bg text-warn-ink",
       )}
     >
       <div className="flex gap-2.5">
-        <Icon size={18} className="shrink-0 mt-0.5" aria-hidden />
+        <Icon size={20} strokeWidth={1.75} className="shrink-0" aria-hidden />
         <div className="min-w-0 space-y-0.5">
           <p className="text-body-strong">{copy.title}</p>
           <p className="text-caption">{copy.body}</p>
         </div>
       </div>
 
-      {error && <p className="text-caption pl-7">{error}</p>}
+      {error && <p className="text-caption pl-[30px]">{error}</p>}
 
       {repair && (
-        <div className="flex flex-wrap gap-2 pl-7">
+        <div className="flex flex-wrap gap-2 pl-[30px]">
           {confirmDisconnect ? (
             <>
               <p className="text-caption w-full">

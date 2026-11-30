@@ -49,7 +49,7 @@ type Row = Record<string, unknown>;
 
 // A small fake of the Supabase query builder: each awaited chain resolves to
 // the table's canned rows, narrowed by any .eq() filters and by the one .or()
-// filter sync uses (null-or-csv imported_id). .maybeSingle()/.single() return
+// filter sync uses (null, csv: or plaid-prev: imported_id). .maybeSingle()/.single() return
 // the first match. Every .update() is recorded with its .eq() filters so tests
 // can assert on cursor saves and adoptions.
 function makeClient(tables: { transactions?: Row[] } = {}) {
@@ -65,7 +65,7 @@ function makeClient(tables: { transactions?: Row[] } = {}) {
   const client = {
     from(table: string) {
       const filters: [string, unknown][] = [];
-      let nullOrCsvOnly = false;
+      let adoptableOnly = false;
       let single = false;
       let update: { arg: Record<string, unknown> } | null = null;
 
@@ -73,10 +73,10 @@ function makeClient(tables: { transactions?: Row[] } = {}) {
         let rows = rowsFor(table).filter((r) =>
           filters.every(([col, val]) => !(col in r) || r[col] === val),
         );
-        if (nullOrCsvOnly) {
+        if (adoptableOnly) {
           rows = rows.filter((r) => {
             const id = r.imported_id as string | null;
-            return id === null || id.startsWith("csv:");
+            return id === null || id.startsWith("csv:") || id.startsWith("plaid-prev:");
           });
         }
         return rows;
@@ -108,7 +108,12 @@ function makeClient(tables: { transactions?: Row[] } = {}) {
           }
           if (prop === "or") {
             return (expr: string) => {
-              if (expr === "imported_id.is.null,imported_id.like.csv:*") nullOrCsvOnly = true;
+              if (
+                expr ===
+                "imported_id.is.null,imported_id.like.csv:*,imported_id.like.plaid-prev:*"
+              ) {
+                adoptableOnly = true;
+              }
               return builder;
             };
           }
@@ -200,22 +205,21 @@ const adoptions = (updates: Updates) =>
   updates.filter((u) => u.table === "transactions" && "imported_id" in u.arg);
 
 describe("syncItem — matching existing rows", () => {
-  const FIRST_SYNC = { ...ITEM, transactions_cursor: null };
-
   beforeEach(() => {
     vi.clearAllMocks();
     vi.spyOn(console, "error").mockImplementation(() => {});
     mocks.upsertTransaction.mockResolvedValue({ transaction: { id: "txn-new" } });
   });
 
-  it("on a new connection's first sync, adopts a row from the earlier connection", async () => {
-    // Disconnect + relink: same bank account, but Plaid issued new IDs.
+  it("adopts a row left by a disconnected connection, on whichever sync brings it", async () => {
+    // Disconnect + relink: same bank account, but Plaid issued new IDs. The
+    // history can arrive after the first sync, so this runs with a cursor set.
     syncPage([plaidTxn("new-id", 12.34)]);
     const { client, updates } = makeClient({
-      transactions: [existingRow("row-1", "old-connection-id")],
+      transactions: [existingRow("row-1", "plaid-prev:old-connection-id")],
     });
 
-    const result = await syncItem(client, FIRST_SYNC);
+    const result = await syncItem(client, ITEM);
 
     expect(result.adoptedCount).toBe(1);
     expect(mocks.upsertTransaction).not.toHaveBeenCalled();
@@ -227,7 +231,7 @@ describe("syncItem — matching existing rows", () => {
     ]);
   });
 
-  it("never fuzzy-matches Plaid rows on later syncs", async () => {
+  it("never fuzzy-matches the current connection's rows", async () => {
     // Two real $12.34 purchases: the second must not be merged into the first.
     syncPage([plaidTxn("second-purchase", 12.34)]);
     const { client, updates } = makeClient({
@@ -241,24 +245,7 @@ describe("syncItem — matching existing rows", () => {
     expect(mocks.upsertTransaction).toHaveBeenCalledTimes(1);
   });
 
-  it("on a retried first sync, an exact ID match wins over adopting another row", async () => {
-    // An earlier attempt already wrote "new-id"; an old-connection row has the same amount.
-    syncPage([plaidTxn("new-id", 12.34)]);
-    const { client, updates } = makeClient({
-      transactions: [existingRow("written-earlier", "new-id"), existingRow("row-old", "old-id")],
-    });
-
-    const result = await syncItem(client, FIRST_SYNC);
-
-    expect(result.adoptedCount).toBe(0);
-    expect(adoptions(updates)).toHaveLength(0);
-    expect(mocks.upsertTransaction).toHaveBeenCalledWith(
-      client,
-      expect.objectContaining({ importedId: "new-id" }),
-    );
-  });
-
-  it("on any retried sync, an exact ID match wins over adopting a YNAB row", async () => {
+  it("on a retried sync, an exact ID match wins over adopting a YNAB row", async () => {
     // A retry after a failure re-fetches the batch: "t1" was written last time,
     // and a YNAB row with the same amount must not also take the "t1" ID.
     syncPage([plaidTxn("t1", 12.34)]);
@@ -272,17 +259,23 @@ describe("syncItem — matching existing rows", () => {
     expect(mocks.upsertTransaction).toHaveBeenCalledTimes(1);
   });
 
-  it("does not let a retried first sync adopt rows it wrote itself", async () => {
-    // "a-id" was written by the failed attempt; "b-id" (same amount) is new.
-    // b must not take over a's row.
-    syncPage([plaidTxn("b-id", 12.34), plaidTxn("a-id", 12.34)]);
+  it("on a retried sync, an exact ID match wins over adopting a retired row", async () => {
+    syncPage([plaidTxn("new-id", 12.34)]);
     const { client, updates } = makeClient({
-      transactions: [existingRow("row-a", "a-id")],
+      transactions: [
+        existingRow("written-earlier", "new-id"),
+        existingRow("row-old", "plaid-prev:old-id"),
+      ],
     });
 
-    await syncItem(client, FIRST_SYNC);
+    const result = await syncItem(client, ITEM);
 
+    expect(result.adoptedCount).toBe(0);
     expect(adoptions(updates)).toHaveLength(0);
+    expect(mocks.upsertTransaction).toHaveBeenCalledWith(
+      client,
+      expect.objectContaining({ importedId: "new-id" }),
+    );
   });
 
   it("never adopts the opening balance line", async () => {
@@ -291,7 +284,7 @@ describe("syncItem — matching existing rows", () => {
       transactions: [existingRow("opening", "crest:opening_balance")],
     });
 
-    await syncItem(client, FIRST_SYNC);
+    await syncItem(client, ITEM);
 
     expect(adoptions(updates)).toHaveLength(0);
   });

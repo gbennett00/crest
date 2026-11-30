@@ -19,6 +19,9 @@ import {
 } from "./mapping";
 import { selectAdoptionMatch, type AdoptionCandidate } from "./match";
 
+/** Prefix `plaid_retire_imported_ids` puts on a disconnected connection's IDs. */
+export const RETIRED_PLAID_ID_PREFIX = "plaid-prev:";
+
 type PlaidItemRow = {
   id: string;
   plan_id: string;
@@ -105,19 +108,18 @@ export async function attachExistingAccountToPlaid(
  *     notion of the Crest transfer linkage, so its legs must be adoptable too
  *     or every payment duplicates on migration.
  *
- * On the **first sync of a new connection** (no saved cursor), rows from an
- * earlier Plaid connection are eligible too. Plaid gives every new Item fresh
- * `transaction_id`s, even for the same bank account, so after a disconnect and
- * relink the new connection's history (up to `days_requested`) would otherwise
- * duplicate everything the old one imported. A new Item has written nothing yet,
- * so any Plaid-backed row already in an attached account must be from before.
- * Rows whose `imported_id` is in the incoming batch are left out: they were
- * written by an earlier attempt at this same sync (a retry after a failure) and
- * are matched exactly by ID instead.
+ *   - rows from a disconnected Plaid connection (`imported_id LIKE
+ *     'plaid-prev:%'`). Plaid gives every new Item fresh `transaction_id`s, even
+ *     for the same bank account, so after a disconnect and relink the new
+ *     connection's history (up to `days_requested`, often delivered over several
+ *     syncs) would otherwise duplicate everything the old one imported.
+ *     Disconnecting prefixes the old IDs (`plaid_retire_imported_ids`), and
+ *     adopting a row replaces the prefix with the new ID, which takes it out of
+ *     the pool.
  *
  * Everything else is deliberately excluded:
- *   - on later syncs, Plaid-backed rows (neither null nor `csv:`): Plaid's IDs
- *     are stable within a connection, so exact ID matching is always right and
+ *   - rows from the current connection (a plain Plaid `transaction_id`): IDs are
+ *     stable within a connection, so exact ID matching is always right and
  *     amount-and-date matching could only merge two real same-amount purchases;
  *   - opening balances (`crest:opening_balance`) — excluded by the id filter;
  *   - reconciliation adjustments (null id, but a distinctive payee) — excluded here.
@@ -130,29 +132,23 @@ export async function attachExistingAccountToPlaid(
 async function loadAdoptionCandidates(
   client: SupabaseClient,
   accountIds: string[],
-  options: { includePlaidRows?: boolean; excludeImportedIds?: Set<string> } = {},
 ): Promise<Map<string, AdoptionCandidate[]>> {
   const pools = new Map<string, AdoptionCandidate[]>();
   if (accountIds.length === 0) return pools;
 
-  let query = client
+  const { data, error } = await client
     .from("transactions")
     .select("id, account_id, amount_cents, txn_date, imported_id, payee, transfer_account_id")
-    .in("account_id", accountIds);
-  if (!options.includePlaidRows) {
-    query = query.or("imported_id.is.null,imported_id.like.csv:*");
-  }
-  const { data, error } = await query;
+    .in("account_id", accountIds)
+    .or(
+      `imported_id.is.null,imported_id.like.csv:*,imported_id.like.${RETIRED_PLAID_ID_PREFIX}*`,
+    );
 
   if (error) throw new Error(error.message);
 
   for (const row of data ?? []) {
     // A reconciliation adjustment is a synthetic null-id line — never adopt it.
     if ((row.payee as string | null) === RECONCILIATION_ADJUSTMENT_PAYEE) continue;
-    const importedId = row.imported_id as string | null;
-    // Crest's own synthetic rows (opening balance) are never bank transactions.
-    if (importedId?.startsWith("crest:")) continue;
-    if (importedId && options.excludeImportedIds?.has(importedId)) continue;
 
     const accountId = row.account_id as string;
     const pool = pools.get(accountId) ?? [];
@@ -188,6 +184,18 @@ async function adoptTransaction(
 
   const { error } = await client.from("transactions").update(update).eq("id", id);
   if (error) throw new Error(error.message);
+}
+
+/** Retires a connection's transaction IDs before it's disconnected (see loadAdoptionCandidates). */
+export async function retirePlaidImportedIds(
+  client: SupabaseClient,
+  plaidItemId: string,
+): Promise<number> {
+  const { data, error } = await client.rpc("plaid_retire_imported_ids", {
+    p_plaid_item_id: plaidItemId,
+  });
+  if (error) throw new Error(error.message);
+  return (data as number | null) ?? 0;
 }
 
 async function importedIdExists(
@@ -351,11 +359,9 @@ export async function syncItem(
   // adopted onto instead of inserting a duplicate across the migration overlap.
   // Loaded once and consumed as matches are made, so one YNAB row is adopted at
   // most once per sync.
-  const isFirstSync = !item.transactions_cursor;
-  const adoptionPools = await loadAdoptionCandidates(client, [...new Set(accountMap.values())], {
-    includePlaidRows: isFirstSync,
-    excludeImportedIds: new Set([...allAdded, ...allModified].map((t) => t.transaction_id)),
-  });
+  const adoptionPools = await loadAdoptionCandidates(client, [
+    ...new Set(accountMap.values()),
+  ]);
   let adoptedCount = 0;
 
   // Every row this sync wrote, so categories can be suggested for them in one
@@ -413,21 +419,21 @@ export async function syncItem(
     }
 
     // Overlap with rows Crest already has under other IDs (a YNAB import, manual
-    // entries, or an earlier Plaid connection): adopt a match rather than
+    // entries, or a disconnected Plaid connection): adopt a match rather than
     // inserting a duplicate. An exact ID match always wins, though — this txn
     // may already be in the DB from an earlier attempt at this sync, and
-    // adopting a different row onto the same ID would duplicate it.
+    // adopting a different row onto the same ID would duplicate it. (Checked
+    // only once a candidate matches, to keep the common path to one query.)
     const pool = adoptionPools.get(crestAccountId);
-    if (
-      pool &&
-      pool.length > 0 &&
-      !(await importedIdExists(client, crestAccountId, input.importedId))
-    ) {
+    if (pool && pool.length > 0) {
       const matchIdx = selectAdoptionMatch(
         { amountCents: input.amountCents, txnDate: input.txnDate },
         pool,
       );
-      if (matchIdx >= 0) {
+      if (
+        matchIdx >= 0 &&
+        !(await importedIdExists(client, crestAccountId, input.importedId))
+      ) {
         await adoptTransaction(
           client,
           pool[matchIdx].id,

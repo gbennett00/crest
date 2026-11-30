@@ -66,7 +66,7 @@ function RegisterContent() {
         closeBlockReason={response.closeBlockReason}
       />
 
-      {account.connection && account.connection.state !== "ok" && (
+      {account.isActive && account.connection && account.connection.state !== "ok" && (
         <ConnectionStatusBanner
           key={`${account.connection.plaidItemId}:${account.connection.reason}`}
           connection={account.connection}
