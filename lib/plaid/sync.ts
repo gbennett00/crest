@@ -17,9 +17,18 @@ import {
   plaidBalanceToBalanceCents,
   plaidTxnToUpsertInput,
 } from "./mapping";
-import { selectAdoptionMatch, type AdoptionCandidate } from "./match";
+import { MATCH_WINDOW_DAYS, selectAdoptionMatch, type AdoptionCandidate } from "./match";
 
-/** Prefix `plaid_retire_imported_ids` puts on a disconnected connection's IDs. */
+/** History requested when linking (Link `transactions.days_requested`). */
+export const TRANSACTIONS_DAYS_REQUESTED = 90;
+
+/** Oldest txn_date an incoming Plaid transaction could be matched onto, with a week's slack. */
+function adoptionCutoffDate(now: Date = new Date()): string {
+  const days = TRANSACTIONS_DAYS_REQUESTED + MATCH_WINDOW_DAYS + 7;
+  return new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
+}
+
+/** Prefix `plaid_retire_imported_ids` puts on an earlier connection's IDs. */
 export const RETIRED_PLAID_ID_PREFIX = "plaid-prev:";
 
 type PlaidItemRow = {
@@ -84,6 +93,11 @@ export async function attachExistingAccountToPlaid(
   plaidItemId: string,
   plaidAccountId: string,
 ): Promise<void> {
+  // The account has no live connection, so any plain Plaid IDs in it are from
+  // an earlier one. Retire them so the new connection's history is matched onto
+  // those rows instead of duplicating them.
+  await retirePlaidImportedIds(client, accountId);
+
   const { error } = await client
     .from("accounts")
     .update({
@@ -113,9 +127,13 @@ export async function attachExistingAccountToPlaid(
  *     for the same bank account, so after a disconnect and relink the new
  *     connection's history (up to `days_requested`, often delivered over several
  *     syncs) would otherwise duplicate everything the old one imported.
- *     Disconnecting prefixes the old IDs (`plaid_retire_imported_ids`), and
- *     adopting a row replaces the prefix with the new ID, which takes it out of
- *     the pool.
+ *     Attaching an account to a new connection prefixes the old IDs
+ *     (`plaid_retire_imported_ids`), and adopting a row replaces the prefix with
+ *     the new ID, which takes it out of the pool.
+ *
+ * Only rows recent enough to match anything are loaded: a new connection's
+ * history reaches back TRANSACTIONS_DAYS_REQUESTED days, and a match must be
+ * within MATCH_WINDOW_DAYS of it.
  *
  * Everything else is deliberately excluded:
  *   - rows from the current connection (a plain Plaid `transaction_id`): IDs are
@@ -140,6 +158,7 @@ async function loadAdoptionCandidates(
     .from("transactions")
     .select("id, account_id, amount_cents, txn_date, imported_id, payee, transfer_account_id")
     .in("account_id", accountIds)
+    .gte("txn_date", adoptionCutoffDate())
     .or(
       `imported_id.is.null,imported_id.like.csv:*,imported_id.like.${RETIRED_PLAID_ID_PREFIX}*`,
     );
@@ -186,16 +205,14 @@ async function adoptTransaction(
   if (error) throw new Error(error.message);
 }
 
-/** Retires a connection's transaction IDs before it's disconnected (see loadAdoptionCandidates). */
-export async function retirePlaidImportedIds(
-  client: SupabaseClient,
-  plaidItemId: string,
-): Promise<number> {
-  const { data, error } = await client.rpc("plaid_retire_imported_ids", {
-    p_plaid_item_id: plaidItemId,
-  });
+/**
+ * Retires an earlier connection's transaction IDs in an account about to be
+ * attached to a new one (see loadAdoptionCandidates and the
+ * plaid_retire_imported_ids migration).
+ */
+async function retirePlaidImportedIds(client: SupabaseClient, accountId: string): Promise<void> {
+  const { error } = await client.rpc("plaid_retire_imported_ids", { p_account_id: accountId });
   if (error) throw new Error(error.message);
-  return (data as number | null) ?? 0;
 }
 
 async function importedIdExists(

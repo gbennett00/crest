@@ -61,7 +61,11 @@ describe("deriveConnectionHealth", () => {
     });
 
     it("banks Plaid no longer supports can't be reconnected", () => {
-      for (const code of ["INSTITUTION_NO_LONGER_SUPPORTED", "ITEM_NOT_SUPPORTED"]) {
+      for (const code of [
+        "INSTITUTION_NO_LONGER_SUPPORTED",
+        "ITEM_NOT_SUPPORTED",
+        "INSTITUTION_REGISTRATION_REQUIRED",
+      ]) {
         expect(health({ status: "error", errorCode: code })).toEqual({
           state: "needs_repair",
           reason: "unsupported",

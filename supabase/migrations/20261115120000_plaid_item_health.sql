@@ -42,38 +42,57 @@ ALTER TABLE plaid_items
   CHECK (status IN ('good', 'error', 'revoked'));
 
 -- ---------------------------------------------------------------------------
--- Retiring a connection's transaction IDs on disconnect
+-- Retiring an earlier connection's transaction IDs on relink
 -- ---------------------------------------------------------------------------
 -- Plaid gives every new Item fresh transaction_ids, even for the same bank
 -- account. When a bank is disconnected and linked again, the new connection's
 -- history (up to days_requested) would otherwise duplicate every row the old
 -- connection imported, since sync dedupes on (account_id, imported_id).
 --
--- On disconnect, the old connection's rows get their imported_id prefixed with
--- 'plaid-prev:'. Sync treats those rows as adoptable by amount and date (like
--- manual entries and YNAB imports), and adopting one replaces its imported_id
--- with the new connection's ID, which also takes it out of the pool. The
--- prefix keeps (account_id, imported_id) unique.
+-- When an existing account is attached to a new connection, any plain Plaid
+-- IDs in it must be from an earlier connection (it has no live one), so:
 --
--- SECURITY INVOKER (the default): RLS limits it to the caller's own plans.
-CREATE FUNCTION plaid_retire_imported_ids(p_plaid_item_id text)
+--   * unapproved pending rows are deleted: the old connection would have
+--     replaced or removed them, the new one re-reports anything still pending,
+--     and a pending amount that changes on posting (a tip) could never be
+--     matched, leaving a permanent duplicate;
+--   * every other Plaid row gets its imported_id prefixed with 'plaid-prev:'.
+--     Sync treats those rows as adoptable by amount and date (like manual
+--     entries and YNAB imports), and adopting one replaces its imported_id with
+--     the new connection's ID, which also takes it out of the pool. The prefix
+--     keeps (account_id, imported_id) unique.
+--
+-- Returns the number of rows retired. SECURITY INVOKER (the default): RLS
+-- limits it to the caller's own plans.
+CREATE FUNCTION plaid_retire_imported_ids(p_account_id uuid)
 RETURNS integer
 LANGUAGE sql
 SET search_path = public
 AS $$
-  WITH retired AS (
-    UPDATE transactions t
-    SET imported_id = 'plaid-prev:' || t.imported_id
-    FROM accounts a
-    WHERE a.id = t.account_id
-      AND a.plaid_item_id = p_plaid_item_id
+  WITH dropped AS (
+    DELETE FROM transactions t
+    WHERE t.account_id = p_account_id
       AND t.imported_id IS NOT NULL
       AND t.imported_id NOT LIKE 'csv:%'
       AND t.imported_id NOT LIKE 'crest:%'
       AND t.imported_id NOT LIKE 'plaid-prev:%'
+      AND t.approved_at IS NULL
+      AND t.cleared_at IS NULL
+      AND t.transfer_account_id IS NULL
+    RETURNING 1
+  ), retired AS (
+    UPDATE transactions t
+    SET imported_id = 'plaid-prev:' || t.imported_id
+    WHERE t.account_id = p_account_id
+      AND t.imported_id IS NOT NULL
+      AND t.imported_id NOT LIKE 'csv:%'
+      AND t.imported_id NOT LIKE 'crest:%'
+      AND t.imported_id NOT LIKE 'plaid-prev:%'
+      -- Disjoint from the rows deleted above (both see the same snapshot).
+      AND NOT (t.approved_at IS NULL AND t.cleared_at IS NULL AND t.transfer_account_id IS NULL)
     RETURNING 1
   )
   SELECT count(*)::integer FROM retired;
 $$;
 
-GRANT EXECUTE ON FUNCTION plaid_retire_imported_ids(text) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION plaid_retire_imported_ids(uuid) TO authenticated, service_role;

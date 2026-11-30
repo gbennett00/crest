@@ -109,7 +109,13 @@ const BANK_ACTION_ERROR_CODES = new Set([
 ]);
 
 /** Plaid can no longer connect to this institution or account, permanently. */
-const UNSUPPORTED_ERROR_CODES = new Set(["INSTITUTION_NO_LONGER_SUPPORTED", "ITEM_NOT_SUPPORTED"]);
+const UNSUPPORTED_ERROR_CODES = new Set([
+  "INSTITUTION_NO_LONGER_SUPPORTED",
+  "ITEM_NOT_SUPPORTED",
+  // The institution requires the app to be registered with it before Plaid
+  // can connect: nothing the user does (or waiting) fixes it.
+  "INSTITUTION_REGISTRATION_REQUIRED",
+]);
 
 /** The access token no longer refers to a usable Item. */
 const REVOKED_ERROR_CODES = new Set(["ITEM_NOT_FOUND", "INVALID_ACCESS_TOKEN"]);
@@ -122,7 +128,6 @@ const TRANSIENT_ERROR_CODES = new Set([
   "INSTITUTION_DOWN",
   "INSTITUTION_NOT_RESPONDING",
   "INSTITUTION_NOT_AVAILABLE",
-  "INSTITUTION_REGISTRATION_REQUIRED",
   "PLANNED_MAINTENANCE",
   "PRODUCT_NOT_READY",
   "INTERNAL_SERVER_ERROR",

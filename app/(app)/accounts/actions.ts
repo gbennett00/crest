@@ -17,7 +17,7 @@ import {
   attachExistingAccountToPlaid,
   getPlaidAccountsForItem,
   getUnlinkedAccounts,
-  retirePlaidImportedIds,
+  TRANSACTIONS_DAYS_REQUESTED,
 } from "@/lib/plaid/sync";
 import { isRevokedErrorCode } from "@/lib/plaid/connection-health";
 import {
@@ -190,7 +190,7 @@ export async function createLinkToken() {
       country_codes: [CountryCode.Us],
       user: { client_user_id: user.id },
       products: [Products.Transactions],
-      transactions: { days_requested: 90 },
+      transactions: { days_requested: TRANSACTIONS_DAYS_REQUESTED },
       webhook: process.env.PLAID_WEBHOOK_URL || undefined,
     });
 
@@ -361,11 +361,6 @@ export async function unlinkItem(plaidItemId: string) {
       const code = plaidErrorCode(e);
       if (!code || !isRevokedErrorCode(code)) throw e;
     }
-
-    // Prefix this connection's transaction IDs so that, if the bank is linked
-    // again, the new connection's history is matched onto these rows instead of
-    // duplicating them (Plaid issues new IDs per connection).
-    await retirePlaidImportedIds(supabase, plaidItemId);
 
     await supabase
       .from("accounts")

@@ -116,9 +116,9 @@ export function ConnectionStatusBanner({ connection }: { connection: ItemConnect
           {confirmDisconnect ? (
             <>
               <p className="text-caption w-full">
-                Your accounts and transactions stay in Crest; they just stop importing. Then link
-                the bank again and attach these accounts: transactions already here are matched
-                up, not duplicated.
+                {connection.reason === "unsupported"
+                  ? "Your accounts and transactions stay in Crest; they just stop importing."
+                  : "Your accounts and transactions stay in Crest; they just stop importing. Then link the bank again and attach these accounts: transactions already here are matched up, not duplicated."}
               </p>
               <Button size="sm" variant="secondary" onClick={() => setConfirmDisconnect(false)}>
                 Cancel

@@ -20,7 +20,7 @@ vi.mock("@/lib/ledger", () => ({
   createAccount: vi.fn(),
 }));
 
-import { syncItem } from "./sync";
+import { attachExistingAccountToPlaid, syncItem } from "./sync";
 
 const ITEM = {
   id: "item-row-1",
@@ -62,7 +62,12 @@ function makeClient(tables: { transactions?: Row[] } = {}) {
         ? (tables.transactions ?? [])
         : [];
 
+  const calls: string[] = [];
   const client = {
+    rpc(fn: string, args: Record<string, unknown>) {
+      calls.push(`rpc:${fn}:${JSON.stringify(args)}`);
+      return Promise.resolve({ data: 0, error: null });
+    },
     from(table: string) {
       const filters: [string, unknown][] = [];
       let adoptableOnly = false;
@@ -87,6 +92,7 @@ function makeClient(tables: { transactions?: Row[] } = {}) {
           if (prop === "then") {
             return (resolve: (v: unknown) => void) => {
               if (update) {
+                calls.push(`update:${table}`);
                 updates.push({ table, arg: update.arg, filters: [...filters] });
                 return resolve({ data: null, error: null });
               }
@@ -129,7 +135,7 @@ function makeClient(tables: { transactions?: Row[] } = {}) {
       return builder;
     },
   } as unknown as SupabaseClient;
-  return { client, updates };
+  return { client, updates, calls };
 }
 
 function syncPage(added: ReturnType<typeof plaidTxn>[]) {
@@ -287,5 +293,18 @@ describe("syncItem — matching existing rows", () => {
     await syncItem(client, ITEM);
 
     expect(adoptions(updates)).toHaveLength(0);
+  });
+});
+
+describe("attachExistingAccountToPlaid", () => {
+  it("retires the account's earlier Plaid IDs before linking it to the new connection", async () => {
+    const { client, calls } = makeClient();
+
+    await attachExistingAccountToPlaid(client, "acct-1", "new-item", "new-plaid-acct");
+
+    expect(calls).toEqual([
+      'rpc:plaid_retire_imported_ids:{"p_account_id":"acct-1"}',
+      "update:accounts",
+    ]);
   });
 });
