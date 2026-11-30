@@ -45,33 +45,82 @@ function plaidTxn(id: string, amount: number) {
   };
 }
 
-// Any Supabase chain resolves (when awaited) to the table's canned rows; every
-// .update() is recorded so tests can assert whether the cursor was saved.
-function makeClient() {
-  const updates: { table: string; arg: Record<string, unknown> }[] = [];
+type Row = Record<string, unknown>;
+
+// A small fake of the Supabase query builder: each awaited chain resolves to
+// the table's canned rows, narrowed by any .eq() filters and by the one .or()
+// filter sync uses (null-or-csv imported_id). .maybeSingle()/.single() return
+// the first match. Every .update() is recorded with its .eq() filters so tests
+// can assert on cursor saves and adoptions.
+function makeClient(tables: { transactions?: Row[] } = {}) {
+  const updates: { table: string; arg: Record<string, unknown>; filters: [string, unknown][] }[] =
+    [];
+  const rowsFor = (table: string): Row[] =>
+    table === "accounts"
+      ? [{ id: "acct-1", plaid_account_id: "plaid-acct-1" }]
+      : table === "transactions"
+        ? (tables.transactions ?? [])
+        : [];
+
   const client = {
     from(table: string) {
-      const data =
-        table === "accounts"
-          ? [{ id: "acct-1", plaid_account_id: "plaid-acct-1" }]
-          : [];
-      const builder: Record<string, unknown> = new Proxy(
-        {} as Record<string, unknown>,
-        {
-          get(_, prop) {
-            if (prop === "then") {
-              return (resolve: (v: unknown) => void) => resolve({ data, error: null });
-            }
-            if (prop === "update") {
-              return (arg: Record<string, unknown>) => {
-                updates.push({ table, arg });
-                return builder;
-              };
-            }
-            return () => builder;
-          },
+      const filters: [string, unknown][] = [];
+      let nullOrCsvOnly = false;
+      let single = false;
+      let update: { arg: Record<string, unknown> } | null = null;
+
+      const resolveRows = () => {
+        let rows = rowsFor(table).filter((r) =>
+          filters.every(([col, val]) => !(col in r) || r[col] === val),
+        );
+        if (nullOrCsvOnly) {
+          rows = rows.filter((r) => {
+            const id = r.imported_id as string | null;
+            return id === null || id.startsWith("csv:");
+          });
+        }
+        return rows;
+      };
+
+      const builder: Record<string, unknown> = new Proxy({} as Record<string, unknown>, {
+        get(_, prop) {
+          if (prop === "then") {
+            return (resolve: (v: unknown) => void) => {
+              if (update) {
+                updates.push({ table, arg: update.arg, filters: [...filters] });
+                return resolve({ data: null, error: null });
+              }
+              const rows = resolveRows();
+              resolve({ data: single ? (rows[0] ?? null) : rows, error: null });
+            };
+          }
+          if (prop === "update") {
+            return (arg: Record<string, unknown>) => {
+              update = { arg };
+              return builder;
+            };
+          }
+          if (prop === "eq") {
+            return (col: string, val: unknown) => {
+              filters.push([col, val]);
+              return builder;
+            };
+          }
+          if (prop === "or") {
+            return (expr: string) => {
+              if (expr === "imported_id.is.null,imported_id.like.csv:*") nullOrCsvOnly = true;
+              return builder;
+            };
+          }
+          if (prop === "maybeSingle" || prop === "single") {
+            return () => {
+              single = true;
+              return builder;
+            };
+          }
+          return () => builder;
         },
-      );
+      });
       return builder;
     },
   } as unknown as SupabaseClient;
@@ -91,7 +140,9 @@ function syncPage(added: ReturnType<typeof plaidTxn>[]) {
   });
 }
 
-const cursorSaves = (updates: { table: string; arg: Record<string, unknown> }[]) =>
+type Updates = ReturnType<typeof makeClient>["updates"];
+
+const cursorSaves = (updates: Updates) =>
   updates.filter((u) => u.table === "plaid_items" && "transactions_cursor" in u.arg);
 
 describe("syncItem — cursor handling", () => {
@@ -129,5 +180,119 @@ describe("syncItem — cursor handling", () => {
     expect(mocks.upsertTransaction).toHaveBeenCalledTimes(3);
     // The cursor must not move past the failed row, or Plaid never resends it.
     expect(cursorSaves(updates)).toHaveLength(0);
+  });
+});
+
+// Plaid reports outflows as positive amounts; Crest stores them negative.
+function existingRow(id: string, importedId: string | null, amountCents = -1234): Row {
+  return {
+    id,
+    account_id: "acct-1",
+    amount_cents: amountCents,
+    txn_date: "2026-10-07",
+    imported_id: importedId,
+    payee: "Target",
+    transfer_account_id: null,
+  };
+}
+
+const adoptions = (updates: Updates) =>
+  updates.filter((u) => u.table === "transactions" && "imported_id" in u.arg);
+
+describe("syncItem — matching existing rows", () => {
+  const FIRST_SYNC = { ...ITEM, transactions_cursor: null };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.upsertTransaction.mockResolvedValue({ transaction: { id: "txn-new" } });
+  });
+
+  it("on a new connection's first sync, adopts a row from the earlier connection", async () => {
+    // Disconnect + relink: same bank account, but Plaid issued new IDs.
+    syncPage([plaidTxn("new-id", 12.34)]);
+    const { client, updates } = makeClient({
+      transactions: [existingRow("row-1", "old-connection-id")],
+    });
+
+    const result = await syncItem(client, FIRST_SYNC);
+
+    expect(result.adoptedCount).toBe(1);
+    expect(mocks.upsertTransaction).not.toHaveBeenCalled();
+    expect(adoptions(updates)).toEqual([
+      expect.objectContaining({
+        arg: expect.objectContaining({ imported_id: "new-id" }),
+        filters: [["id", "row-1"]],
+      }),
+    ]);
+  });
+
+  it("never fuzzy-matches Plaid rows on later syncs", async () => {
+    // Two real $12.34 purchases: the second must not be merged into the first.
+    syncPage([plaidTxn("second-purchase", 12.34)]);
+    const { client, updates } = makeClient({
+      transactions: [existingRow("row-1", "first-purchase")],
+    });
+
+    const result = await syncItem(client, ITEM);
+
+    expect(result.adoptedCount).toBe(0);
+    expect(adoptions(updates)).toHaveLength(0);
+    expect(mocks.upsertTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("on a retried first sync, an exact ID match wins over adopting another row", async () => {
+    // An earlier attempt already wrote "new-id"; an old-connection row has the same amount.
+    syncPage([plaidTxn("new-id", 12.34)]);
+    const { client, updates } = makeClient({
+      transactions: [existingRow("written-earlier", "new-id"), existingRow("row-old", "old-id")],
+    });
+
+    const result = await syncItem(client, FIRST_SYNC);
+
+    expect(result.adoptedCount).toBe(0);
+    expect(adoptions(updates)).toHaveLength(0);
+    expect(mocks.upsertTransaction).toHaveBeenCalledWith(
+      client,
+      expect.objectContaining({ importedId: "new-id" }),
+    );
+  });
+
+  it("on any retried sync, an exact ID match wins over adopting a YNAB row", async () => {
+    // A retry after a failure re-fetches the batch: "t1" was written last time,
+    // and a YNAB row with the same amount must not also take the "t1" ID.
+    syncPage([plaidTxn("t1", 12.34)]);
+    const { client, updates } = makeClient({
+      transactions: [existingRow("written-earlier", "t1"), existingRow("ynab-row", "csv:abc")],
+    });
+
+    await syncItem(client, ITEM);
+
+    expect(adoptions(updates)).toHaveLength(0);
+    expect(mocks.upsertTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not let a retried first sync adopt rows it wrote itself", async () => {
+    // "a-id" was written by the failed attempt; "b-id" (same amount) is new.
+    // b must not take over a's row.
+    syncPage([plaidTxn("b-id", 12.34), plaidTxn("a-id", 12.34)]);
+    const { client, updates } = makeClient({
+      transactions: [existingRow("row-a", "a-id")],
+    });
+
+    await syncItem(client, FIRST_SYNC);
+
+    expect(adoptions(updates)).toHaveLength(0);
+  });
+
+  it("never adopts the opening balance line", async () => {
+    syncPage([plaidTxn("new-id", 12.34)]);
+    const { client, updates } = makeClient({
+      transactions: [existingRow("opening", "crest:opening_balance")],
+    });
+
+    await syncItem(client, FIRST_SYNC);
+
+    expect(adoptions(updates)).toHaveLength(0);
   });
 });

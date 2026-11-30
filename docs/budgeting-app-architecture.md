@@ -658,7 +658,7 @@ Plaid should act as an import/sync layer, not the core transaction system.
 
 Each Plaid Item is **ok**, **delayed** or **needs repair**. The state is derived in `lib/plaid/connection-health.ts` and never stored:
 
-* **needs repair**: the Item has an error only the user can fix (`ITEM_LOGIN_REQUIRED` and similar), a `PENDING_DISCONNECT`/`PENDING_EXPIRATION` warning, consent expiring within 7 days, or access was revoked. The fix is **Link update mode** on the existing Item, which keeps the same `item_id`, accounts and sync cursor. Disconnecting and relinking is only the fallback when Plaid refuses update mode.
+* **needs repair**: the Item has an error only the user can fix (`ITEM_LOGIN_REQUIRED` and similar), a `PENDING_DISCONNECT`/`PENDING_EXPIRATION` warning, consent expiring within 7 days, or access was revoked. The fix is **Link update mode** on the existing Item, which keeps the same `item_id`, accounts and sync cursor. Disconnecting and relinking is only the fallback when Plaid refuses update mode. Plaid issues new `transaction_id`s to a new Item, so on a connection's **first sync** (no cursor yet) rows left by an earlier connection join the amount-and-date adoption pool (`lib/plaid/match.ts`), and the relinked history doesn't duplicate. On later syncs only exact ID matches apply to Plaid rows.
 * **delayed**: no user-fixable error, but Plaid reports a temporary institution error, or `status.transactions.last_successful_update` is 48h+ old (or 24h+ with a failure since). This resolves on its own, so the UI shows information only and sends no push.
 * A **quiet account** is ok. `last_successful_update` moves on every successful bank check whether or not new data came in, so "no new transactions" alone is never a problem.
 
