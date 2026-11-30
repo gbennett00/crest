@@ -52,10 +52,11 @@ ALTER TABLE plaid_items
 -- When an existing account is attached to a new connection, any plain Plaid
 -- IDs in it must be from an earlier connection (it has no live one), so:
 --
---   * unapproved pending rows are deleted: the old connection would have
---     replaced or removed them, the new one re-reports anything still pending,
---     and a pending amount that changes on posting (a tip) could never be
---     matched, leaving a permanent duplicate;
+--   * pending (uncleared) rows are deleted, approved or not: the old
+--     connection would have replaced or removed them, the new one re-reports
+--     each as pending or posted, and a pending amount that changes on posting
+--     (a tip) could never be matched, leaving a permanent duplicate. The cost
+--     is that an approved pending charge comes back unapproved;
 --   * every other Plaid row gets its imported_id prefixed with 'plaid-prev:'.
 --     Sync treats those rows as adoptable by amount and date (like manual
 --     entries and YNAB imports), and adopting one replaces its imported_id with
@@ -76,7 +77,6 @@ AS $$
       AND t.imported_id NOT LIKE 'csv:%'
       AND t.imported_id NOT LIKE 'crest:%'
       AND t.imported_id NOT LIKE 'plaid-prev:%'
-      AND t.approved_at IS NULL
       AND t.cleared_at IS NULL
       AND t.transfer_account_id IS NULL
     RETURNING 1
@@ -89,7 +89,7 @@ AS $$
       AND t.imported_id NOT LIKE 'crest:%'
       AND t.imported_id NOT LIKE 'plaid-prev:%'
       -- Disjoint from the rows deleted above (both see the same snapshot).
-      AND NOT (t.approved_at IS NULL AND t.cleared_at IS NULL AND t.transfer_account_id IS NULL)
+      AND NOT (t.cleared_at IS NULL AND t.transfer_account_id IS NULL)
     RETURNING 1
   )
   SELECT count(*)::integer FROM retired;

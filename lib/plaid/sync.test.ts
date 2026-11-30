@@ -70,13 +70,16 @@ function makeClient(tables: { transactions?: Row[] } = {}) {
     },
     from(table: string) {
       const filters: [string, unknown][] = [];
+      const minimums: [string, string][] = [];
       let adoptableOnly = false;
       let single = false;
       let update: { arg: Record<string, unknown> } | null = null;
 
       const resolveRows = () => {
-        let rows = rowsFor(table).filter((r) =>
-          filters.every(([col, val]) => !(col in r) || r[col] === val),
+        let rows = rowsFor(table).filter(
+          (r) =>
+            filters.every(([col, val]) => !(col in r) || r[col] === val) &&
+            minimums.every(([col, min]) => !(col in r) || String(r[col]) >= min),
         );
         if (adoptableOnly) {
           rows = rows.filter((r) => {
@@ -109,6 +112,12 @@ function makeClient(tables: { transactions?: Row[] } = {}) {
           if (prop === "eq") {
             return (col: string, val: unknown) => {
               filters.push([col, val]);
+              return builder;
+            };
+          }
+          if (prop === "gte") {
+            return (col: string, min: string) => {
+              minimums.push([col, min]);
               return builder;
             };
           }
@@ -195,12 +204,17 @@ describe("syncItem — cursor handling", () => {
 });
 
 // Plaid reports outflows as positive amounts; Crest stores them negative.
-function existingRow(id: string, importedId: string | null, amountCents = -1234): Row {
+function existingRow(
+  id: string,
+  importedId: string | null,
+  amountCents = -1234,
+  txnDate = "2026-10-07",
+): Row {
   return {
     id,
     account_id: "acct-1",
     amount_cents: amountCents,
-    txn_date: "2026-10-07",
+    txn_date: txnDate,
     imported_id: importedId,
     payee: "Target",
     transfer_account_id: null,
@@ -282,6 +296,29 @@ describe("syncItem — matching existing rows", () => {
       client,
       expect.objectContaining({ importedId: "new-id" }),
     );
+  });
+
+  it("only loads candidates recent enough to match a relinked history", async () => {
+    // The cutoff is days_requested (90) + the 4-day match window + 7 days slack
+    // = 101 days before now: 2026-08-06 for a sync on 2026-11-15.
+    vi.useFakeTimers({ now: new Date("2026-11-15T12:00:00Z"), toFake: ["Date"] });
+    try {
+      const oldTxn = { ...plaidTxn("new-old", 12.34), date: "2026-08-05" };
+      const edgeTxn = { ...plaidTxn("new-edge", 56.78), date: "2026-08-06" };
+      syncPage([oldTxn, edgeTxn]);
+      const { client, updates } = makeClient({
+        transactions: [
+          existingRow("too-old", "plaid-prev:a", -1234, "2026-08-05"),
+          existingRow("at-cutoff", "plaid-prev:b", -5678, "2026-08-06"),
+        ],
+      });
+
+      await syncItem(client, ITEM);
+
+      expect(adoptions(updates).map((u) => u.filters)).toEqual([[["id", "at-cutoff"]]]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("never adopts the opening balance line", async () => {

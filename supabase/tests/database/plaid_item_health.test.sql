@@ -1,6 +1,6 @@
 -- Plaid connection health (migration 20261115120000). Run with `supabase test db`.
 BEGIN;
-SELECT plan(10);
+SELECT plan(11);
 
 INSERT INTO auth.users (id, email, instance_id, aud, role) VALUES
   ('40000000-0000-0000-0000-00000000000a', 'plaid-a@test.dev', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated'),
@@ -33,10 +33,18 @@ INSERT INTO transactions (account_id, amount_cents, txn_date, payee, imported_id
   ((SELECT id FROM fx WHERE key = 'acct_a'), -700, '2026-11-03', 'Manual', NULL),
   ((SELECT id FROM fx WHERE key = 'acct_a'), -900, '2026-10-01', 'Older', 'plaid-prev:already'),
   ((SELECT id FROM fx WHERE key = 'acct_a'), -4000, '2026-11-04', 'Pending dinner', 'plaid-pending-1'),
+  ((SELECT id FROM fx WHERE key = 'acct_a'), -2500, '2026-11-05', 'Approved pending', 'plaid-pending-2'),
   ((SELECT id FROM fx WHERE key = 'acct_b'), -1234, '2026-11-01', 'Target', 'plaid-txn-b');
 
--- Posted Plaid rows are cleared; 'Pending dinner' stays uncleared and unapproved.
+-- Posted Plaid rows are cleared; the two pending rows stay uncleared, and one
+-- of them was approved.
 UPDATE transactions SET cleared_at = now() WHERE imported_id IN ('plaid-txn-1', 'plaid-txn-b');
+INSERT INTO transaction_allocations (transaction_id, category_id, amount_cents)
+VALUES ((SELECT id FROM transactions WHERE imported_id = 'plaid-pending-2'),
+        (SELECT c.id FROM categories c JOIN category_groups g ON g.id = c.group_id
+          WHERE c.role = 'ready_to_assign' AND g.plan_id = (SELECT id FROM fx WHERE key = 'plan_a')),
+        -2500);
+UPDATE transactions SET approved_at = now() WHERE imported_id = 'plaid-pending-2';
 
 CREATE FUNCTION pg_temp.act_as(p_user uuid, p_email text) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
@@ -75,6 +83,8 @@ SELECT is((SELECT imported_id FROM transactions WHERE payee = 'Target' AND accou
 
 SELECT is((SELECT count(*) FROM transactions WHERE payee = 'Pending dinner'), 0::bigint,
   'unapproved pending Plaid rows are deleted, not retired');
+SELECT is((SELECT count(*) FROM transactions WHERE payee = 'Approved pending'), 0::bigint,
+  'approved pending Plaid rows are deleted too');
 SELECT is((SELECT count(*) FROM transactions WHERE account_id = (SELECT id FROM fx WHERE key = 'acct_a')), 5::bigint,
   'nothing else is deleted');
 
