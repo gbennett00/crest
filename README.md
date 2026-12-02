@@ -102,7 +102,6 @@ You'll get a **Public Key** and a **Private Key** 🔒. Save both. You can delet
    | `PLAID_CLIENT_ID` | From Part 4 (skip all `PLAID_` rows if you're not using Plaid) |
    | `PLAID_SECRET` | From Part 4 🔒 |
    | `PLAID_ENV` | `sandbox` or `production` |
-   | `ANTHROPIC_API_KEY` | Optional 🔒. Powers the **Ask your data** page (see below). Skip it and that page only runs plain SQL |
 
 4. Click **Deploy** and wait for the confetti. Vercel shows your site address, such as `https://crest-yourname.vercel.app`. This is your **app URL**.
 5. Add two more variables using that URL. In the project, go to **Settings → Environment Variables**:
@@ -129,6 +128,16 @@ Open your app URL, click **Sign up**, and use the **same email as your Supabase 
 On a phone, open the site in your browser and choose **Add to Home Screen** to install it like an app.
 
 **Optional: stop strangers from signing up.** Your site is public, and anyone who finds the address could create an account. Once you and your household have signed up, go to Supabase **Authentication → Sign In / Providers** and turn off **Allow new users to sign up**. Switch it back on temporarily if you need someone new to create an account.
+
+### Part 9: Connect Claude (optional)
+
+Lets Claude.ai (web, desktop or phone) answer questions about your budget and approve pending transactions for you.
+
+1. In Supabase, go to **Authentication → OAuth Server** and turn it on. Set **Authorization Path** to `/oauth/consent` and turn on **Allow Dynamic Client Registration**. Then save.
+2. In Claude.ai, go to **Settings → Connectors**, click **Add custom connector**, name it `Crest` and enter your app URL followed by `/api/mcp`, e.g. `https://crest-yourname.vercel.app/api/mcp`.
+3. Click **Connect**. Log in to Crest if asked, then click **Allow**.
+
+Claude acts as you on your current budget. It can read your data and approve transactions, but it can't delete anything, change approved transactions, or see your bank connection keys. To disconnect, remove the connector in Claude.ai.
 
 ## Good to know
 

@@ -1,4 +1,6 @@
-import type { RunSql } from "./agent";
+export type SqlResult = { rows: Record<string, unknown>[]; truncated: boolean };
+/** Runs read-only SQL as the user; throws an Error whose message is the database error. */
+export type RunSql = (sql: string, maxRows: number) => Promise<SqlResult>;
 
 /** Tables the database refuses to read through ai_readonly_query (secrets). */
 export const BLOCKED_TABLES = ["plaid_items", "push_subscriptions", "plan_invitations", "user_active_plan"];
@@ -17,7 +19,8 @@ export const DOMAIN_NOTES = `Domain rules (Crest, a zero-based budgeting app lik
 - accounts.type: checking, savings, credit (on-budget) and asset, liability (tracking). Credit accounts have a payment_category_id. balance_cents is the bank-reported balance used only for reconciliation; for real balances use the account_balances view.
 - Assignments (money budgeted to categories) are rows in budget_moves; monthly_budgets is a view summing them per category/group and month.
 - Read models: category_monthly_activity (category_id, month, activity_cents) sums approved allocations per month; category_monthly_assigned likewise for assignments; account_balances and account_monthly_balance give balances.
-- Row-level security already limits every table to the user's own budget; never filter by plan_id or user id.`;
+- Row-level security already limits every table to the user's own budget; never filter by plan_id or user id.
+- run_sql is read-only. To approve or categorize transactions use the approval tools, never SQL.`;
 
 const COLUMNS_SQL = `
 select c.table_name,

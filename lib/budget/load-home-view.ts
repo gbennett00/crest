@@ -180,7 +180,7 @@ export async function loadHomeData(
  * `max_rows` (1000, supabase/config.toml), so the limit is set to match: if a
  * window holds more, the oldest rows are the ones left out.
  */
-async function loadPayeeHistory(
+export async function loadPayeeHistory(
   client: SupabaseClient,
   payeeKeys: (string | null)[],
 ): Promise<PayeeHistoryRow[]> {

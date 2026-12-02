@@ -54,10 +54,18 @@ export async function updateSession(request: NextRequest) {
     !user &&
     !request.nextUrl.pathname.startsWith("/auth") &&
     !request.nextUrl.pathname.startsWith("/invite") &&
-    !request.nextUrl.pathname.startsWith("/api/")
+    !request.nextUrl.pathname.startsWith("/api/") &&
+    // OAuth discovery for the MCP endpoint (app/.well-known) is public.
+    !request.nextUrl.pathname.startsWith("/.well-known/")
   ) {
     const url = request.nextUrl.clone();
     url.pathname = "/auth/login";
+    url.search = "";
+    // The OAuth consent page (Claude connecting) must come back after login
+    // with its authorization_id intact.
+    if (request.nextUrl.pathname.startsWith("/oauth/")) {
+      url.searchParams.set("next", request.nextUrl.pathname + request.nextUrl.search);
+    }
     return NextResponse.redirect(url);
   }
 
