@@ -4,6 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 const mocks = vi.hoisted(() => ({
   transactionsSync: vi.fn(),
   upsertTransaction: vi.fn(),
+  deleteTransaction: vi.fn(),
 }));
 
 vi.mock("./client", () => ({
@@ -15,7 +16,7 @@ vi.mock("@/lib/ledger", () => ({
   applyCategorySuggestions: vi.fn().mockResolvedValue(undefined),
   upsertTransaction: mocks.upsertTransaction,
   updateTransaction: vi.fn(),
-  deleteTransaction: vi.fn(),
+  deleteTransaction: mocks.deleteTransaction,
   syncBankClearedBalance: vi.fn().mockResolvedValue(undefined),
   createAccount: vi.fn(),
 }));
@@ -47,11 +48,13 @@ function plaidTxn(id: string, amount: number) {
 
 // Any Supabase chain resolves (when awaited) to the table's canned rows; every
 // .update() is recorded so tests can assert whether the cursor was saved.
-function makeClient() {
+// `transactionRow` is what a transactions `.maybeSingle()` lookup resolves to;
+// list queries on transactions still resolve to [].
+function makeClient(transactionRow: unknown = null) {
   const updates: { table: string; arg: Record<string, unknown> }[] = [];
   const client = {
     from(table: string) {
-      const data =
+      let data: unknown =
         table === "accounts"
           ? [{ id: "acct-1", plaid_account_id: "plaid-acct-1" }]
           : [];
@@ -61,6 +64,12 @@ function makeClient() {
           get(_, prop) {
             if (prop === "then") {
               return (resolve: (v: unknown) => void) => resolve({ data, error: null });
+            }
+            if (prop === "maybeSingle" && table === "transactions") {
+              return () => {
+                data = transactionRow;
+                return builder;
+              };
             }
             if (prop === "update") {
               return (arg: Record<string, unknown>) => {
@@ -78,12 +87,15 @@ function makeClient() {
   return { client, updates };
 }
 
-function syncPage(added: ReturnType<typeof plaidTxn>[]) {
+function syncPage(
+  added: ReturnType<typeof plaidTxn>[],
+  removed: { transaction_id: string }[] = [],
+) {
   mocks.transactionsSync.mockResolvedValue({
     data: {
       added,
       modified: [],
-      removed: [],
+      removed,
       accounts: [],
       next_cursor: "cursor-new",
       has_more: false,
@@ -129,5 +141,34 @@ describe("syncItem — cursor handling", () => {
     expect(mocks.upsertTransaction).toHaveBeenCalledTimes(3);
     // The cursor must not move past the failed row, or Plaid never resends it.
     expect(cursorSaves(updates)).toHaveLength(0);
+  });
+});
+
+describe("syncItem — removed transactions", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("deletes a removed non-transfer row", async () => {
+    syncPage([], [{ transaction_id: "p1" }]);
+    const { client, updates } = makeClient({ id: "txn-1", transfer_account_id: null });
+
+    await syncItem(client, ITEM);
+
+    expect(mocks.deleteTransaction).toHaveBeenCalledWith(client, "txn-1");
+    expect(updates.filter((u) => u.table === "transactions")).toHaveLength(0);
+  });
+
+  it("detaches a removed transfer leg from Plaid instead of orphaning its mirror", async () => {
+    syncPage([], [{ transaction_id: "p1" }]);
+    const { client, updates } = makeClient({ id: "txn-1", transfer_account_id: "acct-2" });
+
+    await syncItem(client, ITEM);
+
+    expect(mocks.deleteTransaction).not.toHaveBeenCalled();
+    expect(updates.filter((u) => u.table === "transactions")).toEqual([
+      { table: "transactions", arg: { imported_id: null, cleared_at: null } },
+    ]);
+    expect(cursorSaves(updates)).toHaveLength(1);
   });
 });

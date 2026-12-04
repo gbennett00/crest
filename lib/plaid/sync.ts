@@ -170,6 +170,20 @@ async function adoptTransaction(
   if (error) throw new Error(error.message);
 }
 
+/**
+ * Reverts a Plaid-backed row to a manual, uncleared entry: clears its
+ * `imported_id` so it no longer tracks the withdrawn Plaid txn (and becomes
+ * adoptable again), and its `cleared_at` since the bank no longer vouches for
+ * it. Everything else — amount, date, transfer linkage, approval — is kept.
+ */
+async function detachFromPlaid(client: SupabaseClient, id: string): Promise<void> {
+  const { error } = await client
+    .from("transactions")
+    .update({ imported_id: null, cleared_at: null })
+    .eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
 async function resolveAccountMap(
   client: SupabaseClient,
   plaidItemId: string,
@@ -431,10 +445,17 @@ export async function syncItem(
     try {
       const { data: row } = await client
         .from("transactions")
-        .select("id")
+        .select("id, transfer_account_id")
         .eq("imported_id", removed.transaction_id)
         .maybeSingle();
-      if (row) {
+      if (row?.transfer_account_id) {
+        // A transfer leg Plaid withdrew (e.g. a pending txn it replaced with a
+        // posted one under a new id). Deleting it would orphan the mirror leg
+        // in the other account, so detach it from Plaid instead: the transfer
+        // stays two-sided, and with a null imported_id the leg is back in the
+        // adoption pool for the replacement txn on the next sync.
+        await detachFromPlaid(client, row.id as string);
+      } else if (row) {
         await deleteTransaction(client, row.id as string);
       }
     } catch (error) {
