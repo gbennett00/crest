@@ -41,6 +41,7 @@ Three client factories, each for a different execution context:
 - `lib/supabase/server.ts` — Server Components and Route Handlers (reads cookies)
 - `lib/supabase/client.ts` — Client Components (browser)
 - `lib/supabase/proxy.ts` — proxy/middleware context
+- `lib/supabase/token.ts` — `createTokenClient(accessToken)`, for requests authenticated by a bearer token (the MCP endpoint)
 
 Always create a new client per request; never cache the client in a module-level variable.
 
@@ -57,6 +58,15 @@ Pure TypeScript business logic — no direct DB calls in the core modules; opera
 | `balance.ts`        | `approximateAvailableCents`, `sumClearedTransactionAmounts`, etc.                                                                       |
 | `reconciliation.ts` | `checkReconciliation`, `RECONCILIATION_FIX_HINT`                                                                                        |
 | `operations.ts`     | Supabase-backed ledger ops: `createAccount`, `createTransaction`, `upsertTransaction`, `createTransfer`, `evaluateReconciliation`, etc. |
+
+### MCP server for Claude.ai (`app/api/mcp/route.ts`, `lib/mcp/`)
+
+Remote MCP endpoint at `/api/mcp`. Claude.ai signs in through Supabase Auth's OAuth 2.1 server (dynamic client registration; consent page `app/oauth/consent`; discovery via `app/.well-known/oauth-protected-resource`), then calls the tools with the user's Supabase access token. Tools use `createTokenClient` (`lib/supabase/token.ts`), so RLS scopes them to the user's active plan:
+
+- `list_categories`, `list_unapproved_transactions` (with the approve drawer's payee-history suggestions), `approve_transactions` (`lib/mcp/approvals.ts`; never touches approved transactions)
+- `get_schema` + `run_sql`: SQL goes only through the `ai_readonly_query` RPC, which makes the transaction read-only, runs as the caller, and refuses tables holding secrets (`plaid_items`, `push_subscriptions`, `plan_invitations`). Domain notes for the model are `DOMAIN_NOTES` in `lib/mcp/schema.ts`; update them when schema semantics change.
+
+Locally, test the OAuth flow against `pnpm build && pnpm start`: `next dev` blocks its scripts on `127.0.0.1`, which is the local Supabase Site URL the consent redirect uses.
 
 ### Database rules (enforced at DB level)
 
