@@ -2,7 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import * as jose from "jose";
 
 import { createPlaidClient } from "@/lib/plaid/client";
-import { syncItem } from "@/lib/plaid/sync";
+import {
+  applyItemPatch,
+  patchForItemWebhook,
+  syncItemAndRefreshStatus,
+} from "@/lib/plaid/item-status";
 import { createServiceClient } from "@/lib/supabase/service";
 import { sendPushToPlan } from "@/lib/push";
 
@@ -75,9 +79,9 @@ export async function POST(request: NextRequest) {
       .single();
 
     if (itemRow) {
-      let result: Awaited<ReturnType<typeof syncItem>>;
+      let result: Awaited<ReturnType<typeof syncItemAndRefreshStatus>>;
       try {
-        result = await syncItem(supabase, itemRow as never);
+        result = await syncItemAndRefreshStatus(supabase, itemRow as never, { notify: true });
       } catch (e) {
         console.error(`[plaid webhook] sync failed for item ${body.item_id}`, e);
         return NextResponse.json({ error: "Sync failed" }, { status: 500 });
@@ -101,41 +105,27 @@ export async function POST(request: NextRequest) {
   }
 
   if (body.webhook_type === "ITEM") {
-    const statusMap: Record<string, string> = {
-      ERROR: "error",
-      PENDING_EXPIRATION: "login_required",
-      USER_PERMISSION_REVOKED: "revoked",
-    };
-    const status = statusMap[body.webhook_code];
-    if (status) {
-      const { data: itemRow } = await supabase
-        .from("plaid_items")
-        .select("plan_id, institution_name")
-        .eq("plaid_item_id", body.item_id)
-        .single();
-
-      await supabase
-        .from("plaid_items")
-        .update({
-          status,
-          error_code: body.error?.error_code ?? null,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("plaid_item_id", body.item_id);
-
-      if (itemRow) {
-        const { plan_id, institution_name } = itemRow as {
-          plan_id: string;
-          institution_name: string | null;
-        };
-        await sendPushToPlan(supabase, plan_id, {
-          title: "Bank connection issue",
-          body: `${institution_name ?? "A bank connection"} needs attention`,
-          url: "/accounts",
-        });
-      }
-    }
+    await handleItemWebhook(supabase, body);
   }
 
   return NextResponse.json({ received: true });
+}
+
+/**
+ * ITEM webhooks drive the "needs repair" side of connection health (see
+ * lib/plaid/connection-health.ts). applyItemPatch sends the push, and only when
+ * the Item newly needs repair, so a repeated ERROR, or a warning the daily
+ * check already reported, doesn't page the user again.
+ */
+async function handleItemWebhook(
+  supabase: ReturnType<typeof createServiceClient>,
+  body: {
+    webhook_code: string;
+    item_id: string;
+    error?: { error_code: string; error_message: string } | null;
+  },
+) {
+  const patch = patchForItemWebhook(body.webhook_code, body.error);
+  if (!patch) return;
+  await applyItemPatch(supabase, body.item_id, patch, { notify: true });
 }

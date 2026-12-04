@@ -6,6 +6,8 @@ import { Money } from "@/components/money";
 import { cn } from "@/lib/utils";
 import { prefetchAccountRegister } from "@/lib/queries/accounts";
 import { ChevronRight, Link2 } from "lucide-react";
+import type { ItemConnection } from "@/lib/plaid/connection-health";
+import { connectionCopy } from "@/lib/plaid/connection-copy";
 
 export type AccountData = {
   id: string;
@@ -14,6 +16,7 @@ export type AccountData = {
   workingBalanceCents: number;
   isLinked: boolean;
   isActive: boolean;
+  connection?: ItemConnection | null;
 };
 
 const TYPE_LABELS: Record<string, string> = {
@@ -44,6 +47,9 @@ export function AccountCard({ account }: { account: AccountData }) {
           {account.isLinked && (
             <Link2 size={12} className="text-muted-foreground shrink-0" />
           )}
+          {account.isActive && account.connection && (
+            <ConnectionBadge connection={account.connection} />
+          )}
         </div>
         <p className="text-xs text-muted-foreground mt-0.5">
           {TYPE_LABELS[account.type]}
@@ -61,5 +67,20 @@ export function AccountCard({ account }: { account: AccountData }) {
         <ChevronRight size={14} className="text-muted-foreground" />
       </div>
     </Link>
+  );
+}
+
+function ConnectionBadge({ connection }: { connection: ItemConnection }) {
+  const copy = connectionCopy(connection);
+  if (!copy) return null;
+  return (
+    <span
+      className={cn(
+        "shrink-0 rounded-pill px-2 py-0.5 text-[12px] leading-4 font-medium",
+        connection.state === "needs_repair" ? "bg-neg-bg text-neg-ink" : "bg-warn-bg text-warn-ink",
+      )}
+    >
+      {copy.label}
+    </span>
   );
 }

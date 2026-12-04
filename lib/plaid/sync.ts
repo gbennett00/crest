@@ -17,7 +17,19 @@ import {
   plaidBalanceToBalanceCents,
   plaidTxnToUpsertInput,
 } from "./mapping";
-import { selectAdoptionMatch, type AdoptionCandidate } from "./match";
+import { MATCH_WINDOW_DAYS, selectAdoptionMatch, type AdoptionCandidate } from "./match";
+
+/** History requested when linking (Link `transactions.days_requested`). */
+export const TRANSACTIONS_DAYS_REQUESTED = 90;
+
+/** Oldest txn_date an incoming Plaid transaction could be matched onto, with a week's slack. */
+function adoptionCutoffDate(now: Date = new Date()): string {
+  const days = TRANSACTIONS_DAYS_REQUESTED + MATCH_WINDOW_DAYS + 7;
+  return new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
+}
+
+/** Prefix `plaid_retire_imported_ids` puts on an earlier connection's IDs. */
+export const RETIRED_PLAID_ID_PREFIX = "plaid-prev:";
 
 type PlaidItemRow = {
   id: string;
@@ -81,6 +93,11 @@ export async function attachExistingAccountToPlaid(
   plaidItemId: string,
   plaidAccountId: string,
 ): Promise<void> {
+  // The account has no live connection, so any plain Plaid IDs in it are from
+  // an earlier one. Retire them so the new connection's history is matched onto
+  // those rows instead of duplicating them.
+  await retirePlaidImportedIds(client, accountId);
+
   const { error } = await client
     .from("accounts")
     .update({
@@ -105,9 +122,23 @@ export async function attachExistingAccountToPlaid(
  *     notion of the Crest transfer linkage, so its legs must be adoptable too
  *     or every payment duplicates on migration.
  *
+ *   - rows from a disconnected Plaid connection (`imported_id LIKE
+ *     'plaid-prev:%'`). Plaid gives every new Item fresh `transaction_id`s, even
+ *     for the same bank account, so after a disconnect and relink the new
+ *     connection's history (up to `days_requested`, often delivered over several
+ *     syncs) would otherwise duplicate everything the old one imported.
+ *     Attaching an account to a new connection prefixes the old IDs
+ *     (`plaid_retire_imported_ids`), and adopting a row replaces the prefix with
+ *     the new ID, which takes it out of the pool.
+ *
+ * Only rows recent enough to match anything are loaded: a new connection's
+ * history reaches back TRANSACTIONS_DAYS_REQUESTED days, and a match must be
+ * within MATCH_WINDOW_DAYS of it.
+ *
  * Everything else is deliberately excluded:
- *   - already Plaid-backed rows carry a Plaid `transaction_id` (neither null nor
- *     `csv:`), so the query's filter skips them and re-syncs dedupe normally;
+ *   - rows from the current connection (a plain Plaid `transaction_id`): IDs are
+ *     stable within a connection, so exact ID matching is always right and
+ *     amount-and-date matching could only merge two real same-amount purchases;
  *   - opening balances (`crest:opening_balance`) — excluded by the id filter;
  *   - reconciliation adjustments (null id, but a distinctive payee) — excluded here.
  *
@@ -127,7 +158,10 @@ async function loadAdoptionCandidates(
     .from("transactions")
     .select("id, account_id, amount_cents, txn_date, imported_id, payee, transfer_account_id")
     .in("account_id", accountIds)
-    .or("imported_id.is.null,imported_id.like.csv:*");
+    .gte("txn_date", adoptionCutoffDate())
+    .or(
+      `imported_id.is.null,imported_id.like.csv:*,imported_id.like.${RETIRED_PLAID_ID_PREFIX}*`,
+    );
 
   if (error) throw new Error(error.message);
 
@@ -149,7 +183,8 @@ async function loadAdoptionCandidates(
 }
 
 /**
- * Adopts an existing YNAB-imported row onto an incoming Plaid transaction:
+ * Adopts an existing row (manual, YNAB-imported, or from an earlier Plaid
+ * connection) onto an incoming Plaid transaction:
  * rewrites its `imported_id` to Plaid's so subsequent syncs dedupe normally,
  * and marks it cleared when Plaid reports it posted. The row's amount, date,
  * payee, memo, allocations, approval, and transfer linkage
@@ -168,6 +203,31 @@ async function adoptTransaction(
 
   const { error } = await client.from("transactions").update(update).eq("id", id);
   if (error) throw new Error(error.message);
+}
+
+/**
+ * Retires an earlier connection's transaction IDs in an account about to be
+ * attached to a new one (see loadAdoptionCandidates and the
+ * plaid_retire_imported_ids migration).
+ */
+async function retirePlaidImportedIds(client: SupabaseClient, accountId: string): Promise<void> {
+  const { error } = await client.rpc("plaid_retire_imported_ids", { p_account_id: accountId });
+  if (error) throw new Error(error.message);
+}
+
+async function importedIdExists(
+  client: SupabaseClient,
+  accountId: string,
+  importedId: string,
+): Promise<boolean> {
+  const { data, error } = await client
+    .from("transactions")
+    .select("id")
+    .eq("account_id", accountId)
+    .eq("imported_id", importedId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return !!data;
 }
 
 async function resolveAccountMap(
@@ -375,16 +435,22 @@ export async function syncItem(
       }
     }
 
-    // Migration overlap: adopt a matching YNAB-imported row rather than inserting
-    // a duplicate. Only runs for accounts that carry csv: rows (i.e. ones a YNAB
-    // import populated before Plaid was linked).
+    // Overlap with rows Crest already has under other IDs (a YNAB import, manual
+    // entries, or a disconnected Plaid connection): adopt a match rather than
+    // inserting a duplicate. An exact ID match always wins, though — this txn
+    // may already be in the DB from an earlier attempt at this sync, and
+    // adopting a different row onto the same ID would duplicate it. (Checked
+    // only once a candidate matches, to keep the common path to one query.)
     const pool = adoptionPools.get(crestAccountId);
     if (pool && pool.length > 0) {
       const matchIdx = selectAdoptionMatch(
         { amountCents: input.amountCents, txnDate: input.txnDate },
         pool,
       );
-      if (matchIdx >= 0) {
+      if (
+        matchIdx >= 0 &&
+        !(await importedIdExists(client, crestAccountId, input.importedId))
+      ) {
         await adoptTransaction(
           client,
           pool[matchIdx].id,
