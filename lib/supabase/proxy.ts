@@ -54,10 +54,18 @@ export async function updateSession(request: NextRequest) {
     !user &&
     !request.nextUrl.pathname.startsWith("/auth") &&
     !request.nextUrl.pathname.startsWith("/invite") &&
-    !request.nextUrl.pathname.startsWith("/api/")
+    !request.nextUrl.pathname.startsWith("/api/") &&
+    // OAuth discovery for the MCP endpoint (app/.well-known) is public.
+    !request.nextUrl.pathname.startsWith("/.well-known/")
   ) {
     const url = request.nextUrl.clone();
     url.pathname = "/auth/login";
+    url.search = "";
+    // The OAuth consent page (Claude connecting) must come back after login
+    // with its authorization_id intact.
+    if (request.nextUrl.pathname.startsWith("/oauth/")) {
+      url.searchParams.set("next", request.nextUrl.pathname + request.nextUrl.search);
+    }
     return NextResponse.redirect(url);
   }
 
@@ -68,10 +76,13 @@ export async function updateSession(request: NextRequest) {
     (request.nextUrl.pathname === "/auth/login" ||
       request.nextUrl.pathname === "/auth/sign-up")
   ) {
-    const url = request.nextUrl.clone();
     const next = request.nextUrl.searchParams.get("next");
-    url.pathname = next && next.startsWith("/") ? next : "/";
-    url.search = "";
+    // `next` may carry its own query (the OAuth consent page's
+    // ?authorization_id=...), so resolve it as a URL rather than a pathname.
+    const url =
+      next && next.startsWith("/") && !next.startsWith("//")
+        ? new URL(next, request.nextUrl.origin)
+        : new URL("/", request.nextUrl.origin);
     return NextResponse.redirect(url);
   }
 

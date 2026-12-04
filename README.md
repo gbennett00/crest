@@ -129,6 +129,16 @@ On a phone, open the site in your browser and choose **Add to Home Screen** to i
 
 **Optional: stop strangers from signing up.** Your site is public, and anyone who finds the address could create an account. Once you and your household have signed up, go to Supabase **Authentication → Sign In / Providers** and turn off **Allow new users to sign up**. Switch it back on temporarily if you need someone new to create an account.
 
+### Part 9: Connect Claude (optional)
+
+Lets Claude.ai (web, desktop or phone) answer questions about your budget and approve pending transactions for you.
+
+1. In Supabase, go to **Authentication → OAuth Server** and turn it on. Set **Authorization Path** to `/oauth/consent` and turn on **Allow Dynamic Client Registration**. Then save.
+2. In Claude.ai, go to **Settings → Connectors**, click **Add custom connector**, name it `Crest` and enter your app URL followed by `/api/mcp`, e.g. `https://crest-yourname.vercel.app/api/mcp`.
+3. Click **Connect**. Log in to Crest if asked, then click **Allow**.
+
+Claude acts as you on your current budget. It can read your data and approve transactions, but it can't delete anything, change approved transactions, or see your bank connection keys. To disconnect, remove the connector in Claude.ai.
+
 ## Good to know
 
 - **Free Supabase projects pause after a week of inactivity.** Your data is kept. Open the project in the Supabase dashboard and click **Restore project**. Using the app regularly avoids this.
