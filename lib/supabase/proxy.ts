@@ -76,10 +76,13 @@ export async function updateSession(request: NextRequest) {
     (request.nextUrl.pathname === "/auth/login" ||
       request.nextUrl.pathname === "/auth/sign-up")
   ) {
-    const url = request.nextUrl.clone();
     const next = request.nextUrl.searchParams.get("next");
-    url.pathname = next && next.startsWith("/") ? next : "/";
-    url.search = "";
+    // `next` may carry its own query (the OAuth consent page's
+    // ?authorization_id=...), so resolve it as a URL rather than a pathname.
+    const url =
+      next && next.startsWith("/") && !next.startsWith("//")
+        ? new URL(next, request.nextUrl.origin)
+        : new URL("/", request.nextUrl.origin);
     return NextResponse.redirect(url);
   }
 

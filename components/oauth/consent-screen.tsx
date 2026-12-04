@@ -34,6 +34,9 @@ export function ConsentScreen() {
           setState({ kind: "redirecting" });
           window.location.assign(data.redirect_url);
         }
+      })
+      .catch(() => {
+        setState({ kind: "error", message: "Couldn't reach the server. Check your connection and try again." });
       });
   }, [authorizationId]);
 
@@ -41,9 +44,15 @@ export function ConsentScreen() {
     if (!authorizationId) return;
     setPending(true);
     const oauth = createClient().auth.oauth;
-    const { data, error } = approve
-      ? await oauth.approveAuthorization(authorizationId, { skipBrowserRedirect: true })
-      : await oauth.denyAuthorization(authorizationId, { skipBrowserRedirect: true });
+    let result;
+    try {
+      result = approve
+        ? await oauth.approveAuthorization(authorizationId, { skipBrowserRedirect: true })
+        : await oauth.denyAuthorization(authorizationId, { skipBrowserRedirect: true });
+    } catch {
+      result = { data: null, error: null };
+    }
+    const { data, error } = result;
     if (error || !data) {
       setPending(false);
       setState({ kind: "error", message: error?.message ?? "Something went wrong. Try again." });

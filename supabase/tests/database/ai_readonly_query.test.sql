@@ -1,11 +1,11 @@
--- Read-only SQL runner for the Ask page (migration 20261109120000). Run with
+-- Read-only SQL runner for the MCP run_sql tool (migration 20261109120000). Run with
 -- `supabase test db`.
 --
 -- Every write attempt runs inside throws_ok's subtransaction, which rolls back
 -- the read-only switch along with the error. A *successful* call leaves the
 -- test transaction read-only, so all fixtures are written up front.
 BEGIN;
-SELECT plan(17);
+SELECT plan(23);
 
 INSERT INTO auth.users (id, email, instance_id, aud, role) VALUES
   ('40000000-0000-0000-0000-00000000000a', 'ask-a@test.dev', '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated'),
@@ -58,7 +58,7 @@ SELECT throws_ok(
 
 SELECT throws_ok(
   $$SELECT ai_readonly_query('SELECT set_config(''transaction_read_only'', ''off'', true)')$$,
-  '25001', NULL, 'the query cannot switch the transaction back to read-write');
+  '42501', 'calling "set_config" is not allowed', 'the query cannot switch the transaction back to read-write');
 
 -- ---------------------------------------------------------------------------
 -- Secret-bearing tables and other schemas are off limits
@@ -79,6 +79,32 @@ SELECT throws_ok(
 SELECT throws_ok(
   $$SELECT ai_readonly_query('SELECT token FROM plan_invitations')$$,
   '42501', NULL, 'plan_invitations is blocked');
+
+SELECT throws_ok(
+  $$SELECT ai_readonly_query('SELECT query_to_xml(''SELECT access_token FROM plaid_items'', true, false, '''')')$$,
+  '42501', 'calling "query_to_xml" is not allowed', 'query_to_xml cannot read around the table check');
+
+SELECT throws_ok(
+  $$SELECT ai_readonly_query('SELECT * FROM ts_stat(''SELECT to_tsvector(access_token) FROM plaid_items'')')$$,
+  '42501', 'calling "ts_stat" is not allowed', 'ts_stat cannot read around the table check');
+
+SELECT throws_ok(
+  $$SELECT ai_readonly_query('SELECT table_to_xml(''plaid_items''::regclass, true, false, '''')')$$,
+  '42501', NULL, 'table_to_xml is blocked');
+
+SELECT throws_ok(
+  $$SELECT ai_readonly_query('SELECT realtime.cast(n::text, ''int''::regtype) FROM generate_series(1, 2) AS n')$$,
+  '42501', 'calling functions in schema "realtime" is not allowed',
+  'functions outside public/pg_catalog are refused (e.g. graphql.resolve on hosted Supabase)');
+
+SELECT throws_ok(
+  $$SELECT ai_readonly_query('SELECT n FROM generate_series(1, 2) AS n WHERE n > length("extensions".uuid_generate_v4()::text) - 40')$$,
+  '42501', 'calling functions in schema "extensions" is not allowed',
+  'a quoted schema name is still caught');
+
+SELECT throws_ok(
+  $$SELECT ai_readonly_query('SELECT set_config(''request.jwt.claims'', ''{"sub": "40000000-0000-0000-0000-00000000000b"}'', true)')$$,
+  '42501', 'calling "set_config" is not allowed', 'the query cannot impersonate another user');
 
 SELECT throws_ok(
   $$SELECT ai_readonly_query('SELECT email FROM auth.users')$$,
